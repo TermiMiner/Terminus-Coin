@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Connection, PublicKey } from "@solana/web3.js";
 import * as anchor from "@coral-xyz/anchor";
-import { Program, AnchorProvider, BN, Idl } from "@coral-xyz/anchor";
-import { getAssociatedTokenAddressSync } from "@solana/spl-token";
+import { Program, AnchorProvider, Idl } from "@coral-xyz/anchor";
+import { AccountLayout, getAssociatedTokenAddressSync } from "@solana/spl-token";
 import idl from "../idl/terminuscoin.json";
-import { MINT_PDA, STAKE_POOL_PDA, PROGRAM_ID } from "./useChainState";
+import { MINT_PDA, PROGRAM_ID } from "./useChainState";
+import type { PollOptions } from "./polling";
 
 export const [STAKE_VAULT_PDA] = PublicKey.findProgramAddressSync(
   [Buffer.from("stake_vault")],
@@ -31,22 +32,44 @@ export interface StakingState {
   loading: boolean;
 }
 
-const initial: StakingState = {
-  walletBalance: 0n,
-  staked: 0n,
-  pendingYield: 0n,
-  poolTotalStaked: 0n,
-  poolTreasury: 0n,
-  poolRpts: 0n,
-  hasStakeAccount: false,
-  loading: true,
-};
+/** The stake pool's figures, which useChainState reads with the program state. */
+export interface StakePoolView {
+  totalStaked: bigint;
+  treasury: bigint;
+  rpts: bigint;
+}
 
-export function useStaking(connection: Connection | null, walletPubkey: PublicKey | null): StakingState {
-  const [state, setState] = useState<StakingState>(initial);
+/** What this hook reads for the wallet itself. */
+interface UserStake {
+  walletBalance: bigint;
+  staked: bigint;
+  storedPending: bigint;
+  rewardDebt: bigint;
+  hasStakeAccount: boolean;
+}
+
+const noUser: UserStake = { walletBalance: 0n, staked: 0n, storedPending: 0n, rewardDebt: 0n, hasStakeAccount: false };
+
+/**
+ * The wallet's TERM balance and staking position: one request for its token
+ * account and stake account together, every `intervalMs` (polling.ts). The
+ * pool's figures come from useChainState rather than a second read here.
+ */
+export function useStaking(
+  connection: Connection | null,
+  walletPubkey: PublicKey | null,
+  pool: StakePoolView | null,
+  { intervalMs, refreshKey }: PollOptions,
+): StakingState {
+  const [user, setUser] = useState<UserStake>(noUser);
+  const [loading, setLoading] = useState(true);
+  const wallet = walletPubkey?.toBase58() ?? null;
+
+  // A different wallet starts over, so nothing of the last one's shows.
+  useEffect(() => { setUser(noUser); setLoading(true); }, [connection, wallet]);
 
   useEffect(() => {
-    if (!connection || !walletPubkey) { setState(initial); return; }
+    if (!connection || !walletPubkey || intervalMs === null) return;
 
     const dummyWallet = {
       publicKey: PublicKey.default,
@@ -64,62 +87,62 @@ export function useStaking(connection: Connection | null, walletPubkey: PublicKe
     async function poll() {
       if (cancelled) return;
       try {
-        // Pool state
-        const pool = await (program.account as any).stakePool.fetch(STAKE_POOL_PDA);
-        const poolTotalStaked = BigInt(pool.totalStaked.toString());
-        const poolTreasury = BigInt(pool.treasuryBalance.toString());
-        const poolRpts = BigInt(pool.rewardPerTokenStored.toString());
-
-        // User wallet (ATA may not exist yet)
-        let walletBalance = 0n;
-        try {
-          const acc = await connection!.getTokenAccountBalance(userAta);
-          walletBalance = BigInt(acc.value.amount);
-        } catch { /* ATA missing — balance is 0 */ }
-
-        // User stake account
-        let staked = 0n;
-        let storedPending = 0n;
-        let userRewardDebt = 0n;
-        let hasStakeAccount = false;
-        try {
-          const us = await (program.account as any).userStakeAccount.fetch(userStakePDA);
-          staked = BigInt(us.amount.toString());
-          storedPending = BigInt(us.pendingYield.toString());
-          userRewardDebt = BigInt(us.rewardDebt.toString());
-          hasStakeAccount = true;
-        } catch { /* stake account missing — first-time staker */ }
-
-        // Compute live pending yield using the same formula as the program:
-        //   accrued = (poolRpts - userRewardDebt) * staked / YIELD_PRECISION
-        //   total   = storedPending + accrued
-        let accrued = 0n;
-        if (staked > 0n && poolRpts >= userRewardDebt) {
-          accrued = (poolRpts - userRewardDebt) * staked / YIELD_PRECISION;
-        }
-        const pendingYield = storedPending + accrued;
-
-        if (!cancelled) {
-          setState({
+        // The token account may not exist yet (balance 0), nor the stake
+        // account (a first-time staker).
+        const [ataInfo, stakeInfo] = await connection!.getMultipleAccountsInfo([userAta, userStakePDA], "confirmed");
+        if (cancelled) return;
+        const walletBalance = ataInfo ? BigInt(AccountLayout.decode(ataInfo.data).amount.toString()) : 0n;
+        let next: UserStake = { ...noUser, walletBalance };
+        if (stakeInfo) {
+          const us: any = program.coder.accounts.decode("userStakeAccount", stakeInfo.data);
+          next = {
             walletBalance,
-            staked,
-            pendingYield,
-            poolTotalStaked,
-            poolTreasury,
-            poolRpts,
-            hasStakeAccount,
-            loading: false,
-          });
+            staked: BigInt(us.amount.toString()),
+            storedPending: BigInt(us.pendingYield.toString()),
+            rewardDebt: BigInt(us.rewardDebt.toString()),
+            hasStakeAccount: true,
+          };
         }
+        setUser(next);
       } catch {
-        if (!cancelled) setState((s) => ({ ...s, loading: false }));
+        // Keep what was shown; the next poll tries again.
+      } finally {
+        if (!cancelled) setLoading(false);
       }
     }
 
     poll();
-    const id = setInterval(poll, 5_000);
+    const id = setInterval(poll, intervalMs);
     return () => { cancelled = true; clearInterval(id); };
-  }, [connection, walletPubkey?.toBase58()]);
+  }, [connection, wallet, intervalMs, refreshKey]);
 
-  return state;
+  const totalStaked = pool?.totalStaked ?? 0n;
+  const treasury = pool?.treasury ?? 0n;
+  const rpts = pool?.rpts ?? 0n;
+  return useMemo(() => {
+    if (!walletPubkey) {
+      return {
+        walletBalance: 0n, staked: 0n, pendingYield: 0n,
+        poolTotalStaked: 0n, poolTreasury: 0n, poolRpts: 0n,
+        hasStakeAccount: false, loading: true,
+      };
+    }
+    // Live pending yield, by the program's own formula:
+    //   accrued = (poolRpts - userRewardDebt) * staked / YIELD_PRECISION
+    //   total   = storedPending + accrued
+    let accrued = 0n;
+    if (user.staked > 0n && rpts >= user.rewardDebt) {
+      accrued = (rpts - user.rewardDebt) * user.staked / YIELD_PRECISION;
+    }
+    return {
+      walletBalance: user.walletBalance,
+      staked: user.staked,
+      pendingYield: user.storedPending + accrued,
+      poolTotalStaked: totalStaked,
+      poolTreasury: treasury,
+      poolRpts: rpts,
+      hasStakeAccount: user.hasStakeAccount,
+      loading,
+    };
+  }, [walletPubkey, user, loading, totalStaked, treasury, rpts]);
 }

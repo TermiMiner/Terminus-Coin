@@ -28,6 +28,7 @@ import { executeStakingAction, firstStakeLamports } from "./stakingActions";
 import { AUDIT_STATUS } from "./auditStatus";
 import { sweepTerm, validateSweepDestination, destNeedsAta, parseTermAmount, sweepNeedLamports } from "./sweepTerm";
 import { FALLBACK_RENT, fetchRentTable, rentOrFallback, type RentTable } from "./rent";
+import { CHAIN_POLL_MS, CHAIN_POLL_MINING_MS, WALLET_POLL_MS, RELAYER_PROBE_MS, usePageVisible } from "./polling";
 import logoUrl from "./assets/logo.jpg";
 
 // First-claim setup costs: rent for the TERM ATA, the bond and the user_state,
@@ -65,7 +66,19 @@ function capPct(minted: bigint): string {
 export default function App() {
   const { connection } = useConnection();
   const phantom = useWallet();
-  const { state: chain, loading, initialized, rpcError } = useChainState(connection);
+  // Reads of the chain pause while the tab is hidden, unless it is mining
+  // (polling.ts). minerBusy follows the miner's status, set further down.
+  const visible = usePageVisible();
+  const [minerBusy, setMinerBusy] = useState(false);
+  const pollActive = visible || minerBusy;
+  // Bumped after the wallet's own claims and transactions, so what they
+  // changed shows at once rather than at the next poll.
+  const [refreshKey, setRefreshKey] = useState(0);
+  const refreshReads = () => setRefreshKey((k) => k + 1);
+  const { state: chain, loading, initialized, rpcError } = useChainState(connection, {
+    intervalMs: !pollActive ? null : minerBusy ? CHAIN_POLL_MINING_MS : CHAIN_POLL_MS,
+    refreshKey,
+  });
   const cluster = useCluster(connection);
   // Play money only once the cluster is KNOWN not to be mainnet; "unknown"
   // keeps the real-value wording.
@@ -127,12 +140,7 @@ export default function App() {
   // Background tab detection — mobile browsers throttle JS in hidden tabs.
   // When tab is hidden the status pill shows "TAB PAUSED" so users understand
   // why mining stalled when they return.
-  const [tabHidden, setTabHidden] = useState(false);
-  useEffect(() => {
-    function onVis() { setTabHidden(document.hidden); }
-    document.addEventListener("visibilitychange", onVis);
-    return () => document.removeEventListener("visibilitychange", onVis);
-  }, []);
+  const tabHidden = !visible;
   const burner = useMemo(() => new BrowserKeypairWallet(BURNER_STORAGE_KEY), []);
   const relayer = useMemo(() => new BrowserKeypairWallet(RELAYER_STORAGE_KEY), []);
   const [walletVersion, setWalletVersion] = useState(0);
@@ -146,7 +154,7 @@ export default function App() {
 
   // Probe ALL known relayers (bundled + runtime list + customs) and AUTO-select
   // the cheapest feasible one below. Re-probes on wallet change (per-wallet
-  // quota) and every 30s. See relayers.ts.
+  // quota) and every minute while the tab is in use. See relayers.ts.
   const [relayerStatuses, setRelayerStatuses] = useState<RelayerStatus[]>([]);
   // True once a full probe cycle has SUCCEEDED (relayer landscape is known).
   // Stays false while probing fails, so a SOL-less burner waits in `loading`
@@ -168,6 +176,7 @@ export default function App() {
   // outage before we give up and surface the (manual-fund) needs-topup UI.
   const probeFailStreak = useRef(0);
   useEffect(() => {
+    if (!pollActive) return;
     let cancelled = false;
     const probe = async () => {
       try {
@@ -188,33 +197,46 @@ export default function App() {
         } else if ((probeFailStreak.current += 1) >= 3) {
           setSharedProbed(true);
         }
-      } catch { /* keep last statuses; the 30s interval retries */ }
+      } catch { /* keep last statuses; the next probe retries */ }
     };
     probe();
-    const id = setInterval(probe, 30_000);
+    const id = setInterval(probe, RELAYER_PROBE_MS);
     return () => { cancelled = true; clearInterval(id); };
-  }, [activeWallet.publicKey?.toBase58(), relayerListVersion]);
+  }, [activeWallet.publicKey?.toBase58(), relayerListVersion, pollActive]);
 
   const isBurner = !phantom.publicKey && !!burner.publicKey;
 
-  // Live SOL balances for active wallet, burner, local relayer (polled every 5s)
+  // SOL balances of the active wallet, the burner and the local relayer: one
+  // request for all of them (usually one wallet: the burner is the active one),
+  // every WALLET_POLL_MS while the tab is in use, and again at once after the
+  // wallet's own claims and transactions. A failed read keeps the last values.
   const [activeSolBalance, setActiveSolBalance] = useState<number | null>(null);
   const [burnerBalance, setBurnerBalance] = useState<number | null>(null);
   const [relayerBalance, setRelayerBalance] = useState<number | null>(null);
   useEffect(() => {
-    if (!connection) return;
+    // A wallet just added or removed shows no stale balance while the read is on its way.
+    if (!activeWallet.publicKey) setActiveSolBalance(null);
+    if (!burner.publicKey) setBurnerBalance(null);
+    if (!relayer.publicKey) setRelayerBalance(null);
+    if (!connection || !pollActive) return;
+    const a = activeWallet.publicKey, b = burner.publicKey, r = relayer.publicKey;
+    const keys = [...new Map([a, b, r].filter((k): k is PublicKey => !!k).map((k) => [k.toBase58(), k])).values()];
+    if (keys.length === 0) return;
     let cancelled = false;
     async function poll() {
       if (!connection || cancelled) return;
-      const a = activeWallet.publicKey ? await connection.getBalance(activeWallet.publicKey).catch(() => null) : null;
-      const b = burner.publicKey ? await connection.getBalance(burner.publicKey).catch(() => null) : null;
-      const r = relayer.publicKey ? await connection.getBalance(relayer.publicKey).catch(() => null) : null;
-      if (!cancelled) { setActiveSolBalance(a); setBurnerBalance(b); setRelayerBalance(r); }
+      const infos = await connection.getMultipleAccountsInfo(keys, "confirmed").catch(() => null);
+      if (cancelled || !infos) return;
+      // A wallet that doesn't exist yet holds 0 lamports, as getBalance reports.
+      const lamports = new Map(keys.map((k, i) => [k.toBase58(), infos[i]?.lamports ?? 0]));
+      setActiveSolBalance(a ? lamports.get(a.toBase58()) ?? null : null);
+      setBurnerBalance(b ? lamports.get(b.toBase58()) ?? null : null);
+      setRelayerBalance(r ? lamports.get(r.toBase58()) ?? null : null);
     }
     poll();
-    const id = setInterval(poll, 5_000);
+    const id = setInterval(poll, WALLET_POLL_MS);
     return () => { cancelled = true; clearInterval(id); };
-  }, [connection, burner, relayer, walletVersion, activeWallet.publicKey?.toBase58()]);
+  }, [connection, burner, relayer, walletVersion, activeWallet.publicKey?.toBase58(), pollActive, refreshKey]);
 
   // Net-reward ceiling for tips (min(MAX_TIP_TERM, base-block net); see tipMath)
   // and the AUTO-selected relayer — cheapest FEASIBLE among all probed relayers.
@@ -288,27 +310,32 @@ export default function App() {
   // Which of the active wallet's three mining accounts exist: its TERM ATA, its
   // bond and its UserState. A claim pays rent for whichever are missing, so a
   // wallet that has mined before needs only the fee. Unknown (null) counts as
-  // none existing. Checked every 10s until all three exist.
-  const [setup, setSetup] = useState<{ ata: boolean; bond: boolean; userState: boolean } | null>(null);
+  // none existing. Checked every WALLET_POLL_MS while the tab is in use, and
+  // after each of the wallet's claims, until all three exist. Kept per wallet,
+  // so checking again doesn't blank out what is already known.
+  const [setupFor, setSetupFor] = useState<{ wallet: string; ata: boolean; bond: boolean; userState: boolean } | null>(null);
+  const activeKey = activeWallet.publicKey?.toBase58() ?? null;
+  const setup = setupFor && setupFor.wallet === activeKey ? setupFor : null;
+  const setupComplete = !!setup && setup.ata && setup.bond && setup.userState;
   useEffect(() => {
-    setSetup(null);
     const pk = activeWallet.publicKey;
-    if (!connection || !pk) return;
+    if (!connection || !pk || !pollActive || setupComplete) return;
+    const wallet = pk.toBase58();
     let done = false;
-    const id = setInterval(check, 10_000);
+    const id = setInterval(check, WALLET_POLL_MS);
     async function check() {
       if (done) return;
       const infos = await connection.getMultipleAccountsInfo([
         getAssociatedTokenAddressSync(MINT_PDA, pk!), deriveBondPDA(pk!), deriveUserStatePDA(pk!),
-      ]).catch(() => null);
+      ], "confirmed").catch(() => null);
       if (done || !infos) return;
-      const s = { ata: !!infos[0], bond: !!infos[1], userState: !!infos[2] };
-      setSetup(s);
+      const s = { wallet, ata: !!infos[0], bond: !!infos[1], userState: !!infos[2] };
+      setSetupFor(s);
       if (s.ata && s.bond && s.userState) { done = true; clearInterval(id); }
     }
     check();
     return () => { done = true; clearInterval(id); };
-  }, [connection, activeWallet.publicKey?.toBase58()]);
+  }, [connection, activeKey, pollActive, setupComplete, refreshKey]);
 
   // Routing preference — self-fund FIRST when the wallet can pay its own
   // way. Each self-funded claim costs ~5K lamports; through a relayer it
@@ -438,8 +465,10 @@ export default function App() {
       // Only reaches here in self-fund modes — burner actually needs the SOL.
       if (topupRelayer) {
         await sharedTopUp(burner.publicKey, topupRelayer.desc.baseUrl);
+        refreshReads();
       } else if (localAvailable) {
         await relayer.topUp(connection, burner.publicKey, BURNER_TOPUP_LAMPORTS);
+        refreshReads();
       } else {
         // No relayer at all — burner has to fund itself. Just start; mining
         // will fail with a clear "no SOL for fees" error if balance too low.
@@ -457,6 +486,14 @@ export default function App() {
   }, [logs]);
 
   const mining = status === "mining" || status === "submitting";
+  // Reads keep going in a hidden tab only while it mines (see pollActive).
+  useEffect(() => { setMinerBusy(mining); }, [mining]);
+  // A landed claim changes the wallet's balances, its setup accounts and the
+  // program's totals: read them again now rather than at the next poll.
+  useEffect(() => {
+    if (lastEvent?.kind === "claimed") refreshReads();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lastEvent?.seq]);
   // Gate Start while mining mode is still resolving — previously, clicking
   // Start before shared relayer info loaded silently sent the user into
   // self-fund mode without them realizing.
@@ -585,9 +622,11 @@ export default function App() {
       if (topupRelayer) {
         const res = await sharedTopUp(burner.publicKey, topupRelayer.desc.baseUrl);
         const detail = res.skipped ? "(already funded)" : `tx: ${res.signature?.slice(0, 16)}…`;
+        refreshReads();
         alert(`Shared-relayer top-up: ${detail}`);
       } else if (localAvailable && connection) {
         const sig = await relayer.topUp(connection, burner.publicKey, BURNER_TOPUP_LAMPORTS);
+        refreshReads();
         alert(`Local-relayer top-up: ${(BURNER_TOPUP_LAMPORTS / 1e9).toFixed(3)} SOL\ntx: ${sig.slice(0, 16)}…`);
       } else {
         alert("No relayer available to top up the burner — send SOL to the burner address manually.");
@@ -606,7 +645,14 @@ export default function App() {
     chain?.paused ? "PAUSED" : "LIVE";
 
   // ── Staking state + actions ──
-  const staking = useStaking(connection, activeWallet.publicKey);
+  // The pool's figures come with the program state (useChainState); only the
+  // wallet's own token and stake accounts are read here.
+  const staking = useStaking(
+    connection,
+    activeWallet.publicKey,
+    chain ? { totalStaked: chain.poolTotalStaked, treasury: chain.treasuryBalance, rpts: chain.poolRpts } : null,
+    { intervalMs: pollActive ? WALLET_POLL_MS : null, refreshKey },
+  );
   const [stakeInput, setStakeInput] = useState("");
   const [unstakeInput, setUnstakeInput] = useState("");
   const [stakeBusy, setStakeBusy] = useState<null | "stake" | "unstake" | "claim">(null);
@@ -675,6 +721,7 @@ export default function App() {
       const sig = await sweepTerm(connection, activeWallet, MINT_PDA, destPk, amountRaw);
       setSweepMsg(`Sent ${amountDisplay} TERM. tx ${sig.slice(0, 16)}…`);
       setSweepAmount("");
+      refreshReads();
     } catch (err: any) {
       setSweepMsg(`Failed: ${(err?.message ?? String(err)).slice(0, 160)}`);
     } finally {
@@ -723,6 +770,7 @@ export default function App() {
       setStakeMsg(`Done. tx ${res.signature.slice(0, 16)}…`);
       if (action === "stake")   setStakeInput("");
       if (action === "unstake") setUnstakeInput("");
+      refreshReads();
     } catch (err: any) {
       const msg: string = err?.message ?? String(err);
       setStakeMsg(`Failed: ${msg.slice(0, 140)}`);

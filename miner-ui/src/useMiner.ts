@@ -109,6 +109,7 @@ export function useMiner(
   const chainReadFailuresRef = useRef(0); // failed chain-state reads in a row; sets the retry backoff
   const claimFailuresRef = useRef(0);     // failed claims in a row, contention aside; sets the claim backoff
   const contentionRef = useRef(0);        // stale claims in a row; slows retries once the RPC looks behind
+  const bondReadyRef = useRef<string | null>(null); // wallet whose bond is known to exist (skips reading it each claim)
 
   function appendLog(level: LogEntry["level"], text: string) {
     setLogs((prev) => {
@@ -316,15 +317,20 @@ export function useMiner(
           // Detect old-format bonds (devnet upgrade artifact): expected size is
           // 57 bytes (8 disc + 49 borsh). Anything else means a stranded bond
           // from before the rent_payer field was added.
+          // Once this wallet's bond is known to exist it stays (withdrawing it
+          // happens outside the site), so it isn't read again before every
+          // claim; a failed claim forgets it and the next one reads it again.
+          const walletKey = wallet.publicKey!.toBase58();
           const bondPDA = deriveBondPDA(wallet.publicKey!);
-          const bondInfo = await connection!.getAccountInfo(bondPDA);
+          const bondKnown = bondReadyRef.current === walletKey;
+          const bondInfo = bondKnown ? null : await connection!.getAccountInfo(bondPDA);
           if (bondInfo && bondInfo.data.length !== 57) {
             appendLog("error", `[${ts()}] Old-format bond detected at this address. The program was upgraded; the old bond's 0.001 SOL is stranded. Please use a fresh wallet to mine.`);
             setStatus("error");
             return;
           }
           let depositBondIx: any = null;
-          if (!bondInfo) {
+          if (!bondKnown && !bondInfo) {
             depositBondIx = await (program.methods as any)
               .depositBond()
               .accounts({
@@ -385,10 +391,12 @@ export function useMiner(
           appendLog(level, `[${ts()}] Claimed! tx=${sig.slice(0, 16)}… — Bonus +${bonusBits} bits → ~${expectedTerm} TERM gross${luckLabel}`);
           emit({ kind: "claimed", bonusBits, termGross: Number(expectedTerm) });
           lastClaimAtRef.current = Date.now(); // arm the cooldown gate for the next round
+          bondReadyRef.current = walletKey;    // the bond exists now, deposited by this claim or before it
           backoffMs = 0;
           claimFailuresRef.current = 0;
           contentionRef.current = 0;
         } catch (err: any) {
+          bondReadyRef.current = null; // read the bond again before the next claim
           const friendly = friendlyClaimError(err);
           // Tell the user what they "would have" won so a missed jackpot feels like a story, not a silent loss.
           const missedLabel = bonusBits >= 4

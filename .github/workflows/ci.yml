@@ -143,6 +143,10 @@ jobs:
       #   RUSTSEC-2025-0161  libsecp256k1 0.6.0  unmaintained (via solana-program)
       #   RUSTSEC-2026-0097  rand 0.7/0.8        unsound      (via solana-program)
       #   RUSTSEC-2026-0190  anyhow 1.0.102      unsound      (via anchor-lang proc-macros; build-time only, not in the BPF program)
+      #   RUSTSEC-2026-0620  curve25519-dalek 4.1.3  AVX-512 bug (via solana-pubkey / solana-curve25519 / solana-zk-sdk,
+      #                      which use it only off-chain; affects only nightly builds on AVX-512 x86_64 CPUs; not in the
+      #                      BPF program, checked 2026-12-03 against the deployed bytes; patched only in 5.1.0, while even
+      #                      the newest Solana crates require 4.x)
       - name: cargo audit
         run: >
           cargo audit --deny warnings
@@ -150,6 +154,7 @@ jobs:
           --ignore RUSTSEC-2025-0161
           --ignore RUSTSEC-2026-0097
           --ignore RUSTSEC-2026-0190
+          --ignore RUSTSEC-2026-0620
 
   sec3-xray:
     name: Sec3 X-Ray (Solana static analysis)

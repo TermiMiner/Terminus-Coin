@@ -587,6 +587,34 @@ describe("terminuscoin – full feature suite", () => {
       expect(Number(balAfter.amount)).to.be.greaterThan(Number(balBefore.amount));
     });
 
+    it("claim_yield is refused while the program is paused, and pays out after", async () => {
+      // A claim credits the stakers' pool, so there is yield to claim again.
+      await doClaim();
+
+      await program.methods.setPaused(true)
+        .accounts({ authority: wallet.publicKey }).rpc();
+      try {
+        try {
+          await program.methods.claimYield()
+            .accounts({ userTokenAccount, authority: wallet.publicKey })
+            .rpc();
+          throw new Error("Should have been paused");
+        } catch (err: any) {
+          expect(err.message).to.include("ContractPaused");
+        }
+      } finally {
+        await program.methods.setPaused(false)
+          .accounts({ authority: wallet.publicKey }).rpc();
+      }
+
+      const balBefore = await getAccount(provider.connection, userTokenAccount);
+      await program.methods.claimYield()
+        .accounts({ userTokenAccount, authority: wallet.publicKey })
+        .rpc();
+      const balAfter = await getAccount(provider.connection, userTokenAccount);
+      expect(Number(balAfter.amount)).to.be.greaterThan(Number(balBefore.amount));
+    });
+
     it("unstakes tokens back to user", async () => {
       const stakeAcct = await program.account.userStakeAccount.fetch(userStakePDA(wallet.publicKey));
       const unstakeAmount = Math.floor(stakeAcct.amount.toNumber() / 2);

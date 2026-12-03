@@ -533,6 +533,11 @@ pub mod terminuscoin {
     // ── claim_yield ───────────────────────────────────────────────────────────
 
     pub fn claim_yield(ctx: Context<ClaimYield>) -> Result<()> {
+        // The emergency pause stops this as well as claim(): both mint, and a
+        // bug in the staking accounting would otherwise keep minting through
+        // a pause until a program upgrade. claim_team_vest stays open by design.
+        require!(!ctx.accounts.global_state.paused, ErrorCode::ContractPaused);
+
         // Freeze enforcement: a Sybil-flagged wallet that already staked would
         // otherwise keep accruing yield from other miners' claims and could
         // extract it post-freeze. Other staking-related handlers (stake,
@@ -1458,6 +1463,11 @@ pub struct ClaimYield<'info> {
     pub authority: Signer<'info>,
     pub token_program: Program<'info, Token>,
     pub system_program: Program<'info, System>,
+
+    /// Read for the `paused` flag only. Last in the list, so the accounts
+    /// before it keep their positions.
+    #[account(seeds = [b"global_state_final_2026"], bump)]
+    pub global_state: Account<'info, GlobalState>,
 }
 
 #[derive(Accounts)]

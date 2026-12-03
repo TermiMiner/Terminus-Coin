@@ -46,9 +46,13 @@ jobs:
       # Printed so two runs can be compared: a change that is meant to leave the
       # deployed program alone (docs, tests, tooling) has to leave this hash
       # alone too. It is the hash of THIS CI build, not of the
-      # `anchor build --verifiable` artifact the launch checklist compares.
+      # `anchor build --verifiable` artifact the launch checklist compares. The
+      # size is printed too: the on-chain check (MAINNET_CHECKLIST §9) hashes
+      # that many leading bytes of the padded program account.
       - name: Program binary sha256
-        run: sha256sum target/deploy/terminuscoin.so
+        run: |
+          sha256sum target/deploy/terminuscoin.so
+          stat -c '%s bytes' target/deploy/terminuscoin.so
 
       - name: Upload program binary
         uses: actions/upload-artifact@v4

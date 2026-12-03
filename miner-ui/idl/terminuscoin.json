@@ -729,6 +729,45 @@
         {
           "name": "system_program",
           "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "global_state",
+          "docs": [
+            "Read for the `paused` flag only. Last in the list, so the accounts",
+            "before it keep their positions."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108,
+                  95,
+                  115,
+                  116,
+                  97,
+                  116,
+                  101,
+                  95,
+                  102,
+                  105,
+                  110,
+                  97,
+                  108,
+                  95,
+                  50,
+                  48,
+                  50,
+                  54
+                ]
+              }
+            ]
+          }
         }
       ],
       "args": []

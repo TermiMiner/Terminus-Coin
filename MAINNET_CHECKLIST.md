@@ -293,11 +293,11 @@ Trigger to completed audit is realistically **4–6 weeks** — scheduling, two 
 
 **Accepted risks of an unaudited deploy:**
 - **Irreversibility.** Pause and upgrade stop an exploit; they don't reverse it. TERM minted by an exploit stays minted, in wallets we don't control.
-- **`set_paused` covers `claim` only** — it is enforced in exactly one place. Two other instructions also mint and are **not** stopped by it:
+- **`set_paused` stops `claim` and `claim_yield`, not `claim_team_vest`.** Until `audit-scope-v3` (2026-12-03) the pause covered `claim` only; `claim_yield` now checks it too, and the owner chose to leave `claim_team_vest` outside it. Both of these mint:
   - `claim_yield` — callable by any staker. Bounded by the staking treasury, so a bug drains stakers' yield rather than inflating supply without limit. It computes through `pending_yield`, whose result is cast `as u64` — a truncation, not a saturation. **Tested 2026-11-10** (`tests/property_tests.rs`): the cast cannot drop bits until the exact value reaches 2^64, and the supply cap keeps the program more than 18,000× below that; over the whole input space the function only ever rounds a staker's yield *down*, so it cannot over-mint; and a model of the pool's bookkeeping stays solvent through random histories. That model is a hand-kept copy of the handlers, so the handlers' own lines are still unreviewed.
-  - `claim_team_vest` — team wallet only (`has_one = team_wallet`).
+  - `claim_team_vest` — team wallet only (`has_one = team_wallet`). **Not stopped by the pause:** stopping it takes a program upgrade through the 2-of-3 multisig — hence the §2 rehearsal.
 
-  Stopping either takes a program upgrade through the 2-of-3 multisig — hence the §2 rehearsal.
+  `claim_yield`'s accounting still has to be right on its own: a pause only reacts to a problem someone has noticed.
 - **Disclosure.** The deploy must be described as unaudited (§8).
 
 **Deploy the `audit-scope-v2` build,** so a later audit covers exactly what is live. If the program must change before deploy, re-cut the scope tag again (`audit-scope-v3`) and update `docs/audit-scope-v2.md`; any post-deploy upgrade likewise moves what the audit must cover.

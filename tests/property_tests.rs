@@ -531,8 +531,9 @@ fn wide_edgy_in(rng: &mut Rng, max: u128) -> u128 {
 
 // ─── Staking pool model ──────────────────────────────────────────────────────
 //
-// `claim_yield` mints, and `set_paused` does not stop it, so its accounting has
-// to be right on its own. The handlers are not pure functions, so this drives a
+// `claim_yield` mints. `set_paused` stops it (since 2026-12-03), but a pause only
+// reacts to a problem someone has noticed, so its accounting has to be right on
+// its own. The handlers are not pure functions, so this drives a
 // hand-kept copy of their bookkeeping — the same lines as `claim`'s treasury
 // credit, `stake`, `unstake` and `claim_yield`, calling the real
 // `pending_yield` — through random histories and checks the laws that keep the

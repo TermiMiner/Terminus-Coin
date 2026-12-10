@@ -52,7 +52,7 @@ PROGRAM_BINARY="$(dirname "$0")/../target/deploy/terminuscoin.so"
 # prints on every run. Change both together when the scope tag is re-cut
 # (MAINNET_CHECKLIST §5).
 SCOPE_TAG="audit-scope-v3"
-SCOPE_BINARY_SHA256="5aff80c4c989e2d28206386ef2ccdd6c5385a218181a25a590122ef09ebe3fc1"
+SCOPE_BINARY_SHA256="caa00338919e33ed9540b1a9b7a0e0ac8b007b7e627ec97494cf7f7b4bb3fec3"
 RATE_LIMIT_SECONDS=60
 MIN_SOL_REQUIRED=4.5
 MAINNET_GENESIS="5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d"

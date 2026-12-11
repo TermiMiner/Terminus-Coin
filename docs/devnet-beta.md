@@ -152,13 +152,14 @@ Check on it from anywhere with `scripts/devnet_status.ts` (Track C), which reads
 
 ### The current run
 
-Started **2026-11-23 03:02:53 UTC** on `scripts/devnet_load_soak.json`. The 30 days are done at 2026-12-23 03:02 UTC, and the schedule ends 2026-12-24 03:02 UTC. Its ramps fall on 2026-11-23, 11-30 and 12-14, each 03:02–07:02 UTC.
+Started **2026-12-11 03:32:40 UTC** on `scripts/devnet_load_soak.json`, a minute after devnet was upgraded to `audit-scope-v3`, the shipping build. The 30 days count from that upgrade and are done at 2027-01-10 03:31 UTC; the schedule ends 2027-01-11 03:32 UTC. Its ramps fall on 2026-12-11, 12-18 and 2027-01-01, each 03:32–07:32 UTC.
 
 - **Host:** a DigitalOcean droplet running Ubuntu 24.04, with 1 vCPU and 1 GB, at about $6 a month. It runs the user service above as an unprivileged user, on Node 24, behind a firewall that lets in SSH only. The operator has its address and SSH access; neither is in this repo. Destroy the droplet once the schedule ends: a powered-off droplet still bills.
-- **Funding wallet:** `D2LrFMKMn2pHJyXuQV6nbUdvKqg9NojyLUrWZPFUSq72`. It was created on the droplet and never copied off it, and holds 2 devnet SOL from the deployer. Setup moved 0.288 SOL of its 1.5 SOL budget to the pool.
-- **Pool:** 24 wallets. They are listed in `scripts/devnet_load_pubkeys.txt` alongside the first pool's, so `devnet_status.ts` counts both as the harness on any machine.
+- **Funding wallet:** `D2LrFMKMn2pHJyXuQV6nbUdvKqg9NojyLUrWZPFUSq72`. It was created on the droplet and never copied off it. It got 2 devnet SOL from the deployer on 2026-11-23 and 1 more on 2026-12-11. Setup moved 0.288 SOL of this schedule's 1.5 SOL budget to the pool, leaving it 2.14 SOL.
+- **Pool:** the same 24 wallets as the v2 run. They are listed in `scripts/devnet_load_pubkeys.txt` alongside the first pool's, so `devnet_status.ts` counts both as the harness on any machine.
 - **The first pool is retired.** It ran from the operator's laptop. Don't run the harness there while this run is on: the two copies would race each other for `last_hash`.
-- **Start-up:** the droplet sets wallets up faster than the laptop did, and the burst tripped the public RPC's per-IP limits (`429 … Connection rate limits exceeded`). Setup crashed three times. Each restart resumed the schedule without funding a wallet twice, and mining began at 03:08 UTC. There were no rate-limit errors in its first ten minutes of mining.
+- **Start-up:** setup tripped the public RPC's per-IP limits again (`429`) but retried through them without a crash, and mining began at 03:33 UTC.
+- **The v2 run before it** started 2026-11-23 03:02 UTC on the same droplet and schedule and ran 18 days, to the upgrade (MAINNET_CHECKLIST §6). Its start-up crashed three times on the same rate limits before systemd's restarts got it through. Its state file and event log are archived on the droplet, outside the checkout.
 - **On the droplet:** `journalctl --user -u devnet-load -f` follows the run, and `devnet-load.jsonl` in the checkout is its event log.
 
 ## Bond withdrawal check
@@ -183,9 +184,9 @@ DEPLOYER=~/.config/solana/devnet-wallet.json \
   npx ts-node -P tsconfig.json scripts/devnet_bond_check.ts
 ```
 
-It takes a little over an hour, nearly all of it waiting, and about 0.007 SOL. Progress is saved after every step to `scripts/.devnet-bond-check.json`, which is gitignored because it holds the two wallets' secret keys, so a run that is interrupted carries on when started again. It can run while the load harness does: a claim that loses a race to the harness is mined again.
+It takes a little over an hour, nearly all of it waiting, and about 0.007 SOL. Progress is saved after every step to `scripts/.devnet-bond-check.json`, which is gitignored because it holds the two wallets' secret keys, so a run that is interrupted carries on when started again. For a further run, point `STATE_FILE` outside the repo, as the 2026-12-11 run did: `.gitignore` covers only that exact name, so a renamed copy of the old file in `scripts/` could be committed, secret keys and all. It can run while the load harness does: a claim that loses a race to the harness is mined again.
 
-The evidence has to be for the build that ships. Devnet carried `audit-scope-v2` from 2026-11-17, when this check ran; the shipping build is now `audit-scope-v3` (MAINNET_CHECKLIST §6). The script prints the slot the program was last deployed in and, when `target/deploy/terminuscoin.so` is present, whether the deployed program is identical to it. At the end it prints one line to record under §6: the date, the two withdrawal signatures and the deploy slot.
+The evidence has to be for the build that ships. The check first ran on 2026-11-23, against `audit-scope-v2`, and again on 2026-12-11 against `audit-scope-v3`, the shipping build, which devnet has run since that morning (MAINNET_CHECKLIST §6). The script prints the slot the program was last deployed in and, when `target/deploy/terminuscoin.so` is present, whether the deployed program is identical to it. At the end it prints one line to record under §6: the date, the two withdrawal signatures and the deploy slot.
 
 ## Operating rules
 

@@ -48,11 +48,11 @@ METADATA_URI="${METADATA_URI:-}"
 PROGRAM_ID="FfA5srQxRjZtTpZ1qq2Rivkp6PaRRii3R9712onMJH5Y"
 PROGRAM_KEYPAIR="$(dirname "$0")/../target/deploy/terminuscoin-keypair.json"
 PROGRAM_BINARY="$(dirname "$0")/../target/deploy/terminuscoin.so"
-# The scope tag and the sha256 of its build with Solana 3.1.12, the hash CI
-# prints on every run. Change both together when the scope tag is re-cut
+# The scope tag and the sha256 of its SBPF v3 build (cargo-build-sbf 4.6.0,
+# platform-tools v1.58), the hash CI prints on every run. Change both together when the scope tag is re-cut
 # (MAINNET_CHECKLIST §5).
 SCOPE_TAG="audit-scope-v3"
-SCOPE_BINARY_SHA256="caa00338919e33ed9540b1a9b7a0e0ac8b007b7e627ec97494cf7f7b4bb3fec3"
+SCOPE_BINARY_SHA256="515c070a3ada33ef3ab0fbcc723fd1ad93f59c469c53d49f32706e60ab39a11e"
 RATE_LIMIT_SECONDS=60
 MIN_SOL_REQUIRED=4.5
 MAINNET_GENESIS="5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d"
@@ -79,7 +79,7 @@ if [[ "$fail" == 1 ]]; then
   exit 1
 fi
 [[ -f "$WALLET" ]]          || { echo "ERROR: deployer keypair file not found: $WALLET"; exit 1; }
-[[ -f "$PROGRAM_BINARY" ]]  || { echo "ERROR: program binary not found: $PROGRAM_BINARY"; echo "Build it from a checkout of $SCOPE_TAG with Solana 3.1.12: anchor build"; exit 1; }
+[[ -f "$PROGRAM_BINARY" ]]  || { echo "ERROR: program binary not found: $PROGRAM_BINARY"; echo "Build it from a checkout of $SCOPE_TAG with cargo-build-sbf 4.6.0: cargo build-sbf --arch v3"; exit 1; }
 [[ -f "$PROGRAM_KEYPAIR" ]] || { echo "ERROR: program keypair not found: $PROGRAM_KEYPAIR"; exit 1; }
 
 # ─── Pre-flight ───────────────────────────────────────────────────────────────
@@ -94,9 +94,17 @@ echo "Binary sha256   : $BINARY_SHA"
 if [[ "$BINARY_SHA" != "$SCOPE_BINARY_SHA256" ]]; then
   echo "ERROR: that is not the $SCOPE_TAG build, whose sha256 is"
   echo "       $SCOPE_BINARY_SHA256."
-  echo "       Check out $SCOPE_TAG and build with Solana 3.1.12 (anchor build); MAINNET_CHECKLIST §5"
-  echo "       has the Docker alternative. No audit has happened at this gate: this is the build a"
-  echo "       later audit will cover, so what you deploy has to be exactly it."
+  echo "       Check out $SCOPE_TAG and build it with cargo-build-sbf 4.6.0 (cargo build-sbf --arch v3);"
+  echo "       MAINNET_CHECKLIST §5 has the toolchain. No audit has happened at this gate: this is the"
+  echo "       build a later audit will cover, so what you deploy has to be exactly it."
+  exit 1
+fi
+# An SBPF v3 program can only be deployed with a 4.x solana CLI; 3.x cannot
+# even parse the file, and says so with a confusing ELF error.
+SOLANA_CLI_VERSION=$(solana --version | awk '{print $2}')
+if [[ "${SOLANA_CLI_VERSION%%.*}" -lt 4 ]]; then
+  echo "ERROR: solana CLI $SOLANA_CLI_VERSION cannot deploy an SBPF v3 program. Install Agave 4.5"
+  echo "       (MAINNET_CHECKLIST §5)."
   exit 1
 fi
 echo "  ↳ ✓ the $SCOPE_TAG build (MAINNET_CHECKLIST §5). No audit has happened at this gate:"

@@ -10,6 +10,13 @@ on:
 permissions:
   contents: read
 
+# The program is built as SBPF v3, by this cargo-build-sbf at its default
+# platform-tools (v1.58). Devnet stopped accepting deployments of SBPF v0-v2
+# programs on 2026-12-02, and mainnet is expected to follow (MAINNET_CHECKLIST
+# §5). Agave 4.x releases no longer include cargo-build-sbf.
+env:
+  CARGO_BUILD_SBF_VERSION: 4.6.0
+
 jobs:
   rust-build:
     name: Rust build (cargo build-sbf)
@@ -23,10 +30,22 @@ jobs:
           toolchain: "1.89.0"
           components: rustfmt, clippy
 
-      - name: Install Solana CLI
+      # cargo-build-sbf is built from source: it needs Rust 1.95, while the
+      # program's own host checks stay on 1.89.0. Cached on the pinned version.
+      - name: Cache cargo-build-sbf
+        id: cache-cbs
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/cargo-build-sbf
+            ~/.cargo/bin/cargo-test-sbf
+          key: ${{ runner.os }}-cargo-build-sbf-${{ env.CARGO_BUILD_SBF_VERSION }}
+
+      - name: Install cargo-build-sbf
+        if: steps.cache-cbs.outputs.cache-hit != 'true'
         run: |
-          sh -c "$(curl -sSfL https://release.anza.xyz/v3.1.12/install)"
-          echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
+          rustup toolchain install 1.95.0 --profile minimal
+          cargo +1.95.0 install cargo-build-sbf --version "$CARGO_BUILD_SBF_VERSION" --locked
 
       - name: Cache Cargo
         uses: actions/cache@v4
@@ -35,7 +54,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-sbf-${{ env.CARGO_BUILD_SBF_VERSION }}-${{ hashFiles('**/Cargo.lock') }}
 
       # The restored target/ can hold artifacts built after this checkout, by a
       # run that saved the cache moments before. Cargo judges our own crate by
@@ -50,18 +69,19 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: cargo build-sbf
-        run: cargo build-sbf
+        run: cargo build-sbf --arch v3
 
       # Printed so two runs can be compared: a change that is meant to leave the
       # deployed program alone (docs, tests, tooling) has to leave this hash
-      # alone too. It is the hash of THIS CI build, not of the
-      # `anchor build --verifiable` artifact the launch checklist compares. The
-      # size is printed too: the on-chain check (MAINNET_CHECKLIST §9) hashes
-      # that many leading bytes of the padded program account.
+      # alone too. It is the hash mainnet-launch.sh pins, and a local build with
+      # the same cargo-build-sbf gives the same bytes. The size is printed too:
+      # the on-chain check (MAINNET_CHECKLIST §9) hashes that many leading bytes
+      # of the program account. The ELF header's e_flags is the SBPF version.
       - name: Program binary sha256
         run: |
           sha256sum target/deploy/terminuscoin.so
           stat -c '%s bytes' target/deploy/terminuscoin.so
+          test "$(od -An -tu4 -j48 -N4 target/deploy/terminuscoin.so | tr -d ' ')" = 3
 
       - name: Upload program binary
         uses: actions/upload-artifact@v4
@@ -260,7 +280,7 @@ jobs:
     env:
       PROGRAM_ID: FfA5srQxRjZtTpZ1qq2Rivkp6PaRRii3R9712onMJH5Y
       ANCHOR_VERSION: 0.32.1
-      SOLANA_VERSION: v3.1.12
+      SOLANA_VERSION: v4.5.0-rc.1
     steps:
       - uses: actions/checkout@v4
 
@@ -274,6 +294,23 @@ jobs:
           sh -c "$(curl -sSfL https://release.anza.xyz/${SOLANA_VERSION}/install)"
           echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
 
+      # cargo-build-sbf is built from source: it needs Rust 1.95, while the
+      # program's own host checks stay on 1.89.0. Cached on the pinned version.
+      - name: Cache cargo-build-sbf
+        id: cache-cbs
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/cargo-build-sbf
+            ~/.cargo/bin/cargo-test-sbf
+          key: ${{ runner.os }}-cargo-build-sbf-${{ env.CARGO_BUILD_SBF_VERSION }}
+
+      - name: Install cargo-build-sbf
+        if: steps.cache-cbs.outputs.cache-hit != 'true'
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          cargo +1.95.0 install cargo-build-sbf --version "$CARGO_BUILD_SBF_VERSION" --locked
+
       - name: Cache Cargo
         uses: actions/cache@v4
         with:
@@ -281,7 +318,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-sbf-${{ env.CARGO_BUILD_SBF_VERSION }}-${{ hashFiles('**/Cargo.lock') }}
 
       # See rust-build: cargo must not take a cached build of our crate as current.
       - name: Rebuild our sources, whatever the cache holds
@@ -318,8 +355,13 @@ jobs:
       # target/types/terminuscoin.ts. The tests import the generated types and
       # resolve the program through `anchor.workspace`, so cargo build-sbf alone
       # (the rust-build job) is not enough here.
+      # anchor build cannot pass --arch: it hands the flag to its IDL step too,
+      # which rejects it. cargo-build-sbf 4.6.0 builds SBPF v3 by default, and
+      # the check makes sure the suite runs that build.
       - name: anchor build
-        run: anchor build
+        run: |
+          anchor build
+          test "$(od -An -tu4 -j48 -N4 target/deploy/terminuscoin.so | tr -d ' ')" = 3
 
       # The deployer keypair is a secret and is NOT in the repo, so the program
       # cannot be deployed to its declared address with `solana program deploy`.

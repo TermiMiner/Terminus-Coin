@@ -37,6 +37,12 @@ anchor build > /tmp/anchor-build.log 2>&1 || {
   exit 1
 }
 echo "  ✓ build OK ($(stat -c%s "$PROGRAM_BINARY" 2>/dev/null || stat -f%z "$PROGRAM_BINARY") bytes)"
+# Devnet deploys only SBPF v3 programs since 2026-12-02; the ELF header's
+# e_flags is the version. cargo-build-sbf 4.6.0 builds v3 by default.
+if [ "$(od -An -tu4 -j48 -N4 "$PROGRAM_BINARY" | tr -d ' ')" != 3 ]; then
+  echo "  ✗ not an SBPF v3 build: install cargo-build-sbf 4.6.0 (MAINNET_CHECKLIST §5)"
+  exit 1
+fi
 
 # ─── 2. Check deployer balance ───────────────────────────────────────────────
 DEPLOYER=$(solana-keygen pubkey "$WALLET")
@@ -44,8 +50,10 @@ BAL=$(solana balance "$DEPLOYER" --url "$RPC" 2>&1 | awk '{print $1}')
 echo "── 2. Deployer: $DEPLOYER"
 echo "     Balance: $BAL SOL"
 
-# Need ~0.005 SOL for tx fees on a redeploy (buffer rent gets refunded on success)
-NEED_SOL="0.5"
+# The upgrade writes the program to a buffer first, whose rent (about 1.4 SOL
+# for this program at devnet's rent) has to be paid up front; it comes back
+# when the upgrade succeeds.
+NEED_SOL="1.6"
 if (( $(echo "$BAL < $NEED_SOL" | bc -l) )); then
   echo "  ✗ insufficient SOL (need ≥ $NEED_SOL)"
   echo "    Try: solana airdrop 1 $DEPLOYER --url $RPC"

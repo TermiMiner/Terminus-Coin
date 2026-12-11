@@ -10,6 +10,10 @@
 g63YkVg3dwAqryynu7jNuiGXddPABnbNwEjkGVMdGqF
 7i7mk9nQ3f4FcEqNSbuBD2BzsLuxwf7JMCLhURL8b4Zw
 
+# The bond withdrawal check again, on devnet's v3 build, 2026-12-11: its SOL-bond and TERM-bond wallets
+8WvyyBrv7SDxjCD7CY1vinRCTqLbH9T5ALaMYCpN59pk
+BEK1az99aVqKHWhbNacq2V8ZzkSKzJGpEZoS37qMgWdn
+
 # Burners from testing the site's one-click Start, 2026-11-23 (the live site, then the fix)
 HzyD3AhfNvAi5Su7ZtZMoPJYD7z4kKbevNBT5MxWME9M
 A2RrLwumU2S2GG5LfH6ggPhpGkvnLW1mmLMBFbpapgQa
